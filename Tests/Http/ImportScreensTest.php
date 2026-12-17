@@ -19,11 +19,13 @@ use CsvImporter\Admin\JobStarter;
 use CsvImporter\Admin\UploadStore;
 use CsvImporter\CsvImporter;
 use CsvImporter\Import\CatalogImportRunner;
+use CsvImporter\Mapping\ImportMapping;
 use CsvImporter\Model\CsvImporterJob;
 use CsvImporter\Model\CsvImporterJobQuery;
 use CsvImporter\Model\CsvImporterJobRowQuery;
 use CsvImporter\Model\CsvImporterProfileQuery;
 use CsvImporter\Model\Map\CsvImporterJobTableMap;
+use CsvImporter\Profile\ImportProfile;
 use CsvImporter\Profile\ProfileRepository;
 use Symfony\Component\DomCrawler\Crawler;
 use Symfony\Component\HttpFoundation\File\UploadedFile;
@@ -53,9 +55,14 @@ final class ImportScreensTest extends WebIntegrationTestCase
     /** @var list<string> */
     private array $temporaryFiles = [];
 
+    private string $stagingDirectory;
+
     protected function setUp(): void
     {
         parent::setUp();
+
+        $this->stagingDirectory = sys_get_temp_dir().'/csv-importer-screens-'.bin2hex(random_bytes(6));
+        static::getContainer()->set(UploadStore::class, $this->uploadStore());
 
         $this->injector = new AdminSessionInjector();
         $this->getService('event_dispatcher')->addSubscriber($this->injector);
@@ -81,6 +88,8 @@ final class ImportScreensTest extends WebIntegrationTestCase
             @unlink($file);
         }
 
+        $this->removeStagingDirectory();
+
         parent::tearDown();
     }
 
@@ -95,6 +104,19 @@ final class ImportScreensTest extends WebIntegrationTestCase
         self::assertResponseIsSuccessful();
         self::assertCount(1, $page->filter('form[data-testid="csv-importer-upload-form"][enctype="multipart/form-data"]'));
         self::assertSame('Catalog import', trim($page->filter('h1')->text()));
+    }
+
+    public function testTheFileFieldNamesAndAcceptsTheWorkbookTheServerReads(): void
+    {
+        $this->loginAs($this->factory->admin());
+
+        $page = $this->get('/admin/csv-importer');
+        $field = $page->filter('form[data-testid="csv-importer-upload-form"] input#csv-importer-file');
+
+        self::assertCount(1, $field);
+        self::assertContains('.xlsx', explode(',', (string) $field->attr('accept')));
+        self::assertContains('.csv', explode(',', (string) $field->attr('accept')));
+        self::assertSame('File (CSV, TSV, TXT or XLSX)', trim($page->filter('label[for="csv-importer-file"]')->text()));
     }
 
     public function testTheUploadFormDoesNotSendTheImagesFieldWhenNoArchiveIsChosen(): void
@@ -112,12 +134,13 @@ final class ImportScreensTest extends WebIntegrationTestCase
     {
         $this->loginAs($this->factory->admin());
         $page = $this->get('/admin/tools');
-        self::assertCount(1, $page->filter('a#csv-importer-menu-entry[href$="/admin/csv-importer"]'));
+        self::assertCount(1, $page->filter('[data-testid="bo-main-nav"] a[href$="/admin/csv-importer"]'));
+        self::assertCount(0, $page->filter('[id="csv-importer-menu-entry"]'), 'the Tools page repeats the menu entries, an id would be on the page twice');
 
         $this->loginAs($this->factory->restrictedAdmin(['admin.tools' => [AccessManager::VIEW]]));
         $page = $this->get('/admin/tools');
         self::assertCount(1, $page->filter('[data-testid="bo-nav-tools"]'));
-        self::assertCount(0, $page->filter('#csv-importer-menu-entry'));
+        self::assertCount(0, $page->filter('a[href$="/admin/csv-importer"]'));
     }
 
     public function testWithoutTheModuleAccessTheScreenAndEveryActionAreForbidden(): void
@@ -384,6 +407,50 @@ final class ImportScreensTest extends WebIntegrationTestCase
         $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $this->mappingOf($draft) + ['mode' => 'create_or_update', 'intent' => 'simulate', '_token' => $this->token()]);
 
         self::assertSame($jobs, CsvImporterJobQuery::create()->count());
+    }
+
+    public function testAMappingSavedFromTheScreenKeepsTheRulesOfItsProfile(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $draft = $this->stage(self::HEADER."SCR-1;Mug;12,50;Cuisine SCR\n");
+        $rule = ['type' => 'coefficient', 'column' => 'Prix HT', 'factor' => '1.5'];
+        $this->withRules($draft, [$rule]);
+
+        $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $this->mappingWithTheTitleIgnored($draft) + ['mode' => 'create_or_update', 'intent' => 'save', '_token' => $this->token()]);
+
+        $mapping = $this->profileOf($draft)->mapping;
+        self::assertNull($mapping->targetOf('Titre'), 'the mapping of the screen was saved');
+        self::assertSame([$rule], $mapping->rules);
+    }
+
+    public function testRulesThatFailOnTheFirstLinesOfTheFileKeepTheMappingFromBeingSaved(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $draft = $this->stage(self::HEADER."SCR-1;Mug;douze;Cuisine SCR\n");
+        $this->withRules($draft, [['type' => 'coefficient', 'column' => 'Prix HT', 'factor' => '1.5']]);
+        $jobs = CsvImporterJobQuery::create()->count();
+
+        $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $this->mappingWithTheTitleIgnored($draft) + ['mode' => 'create_or_update', 'intent' => 'simulate', '_token' => $this->token()]);
+
+        self::assertResponseRedirects('/admin/csv-importer/job/'.$draft->getId());
+        $this->client->followRedirect();
+        self::assertSelectorExists('[data-testid="bo-flash-error"]');
+        self::assertNotNull($this->profileOf($draft)->mapping->targetOf('Titre'), 'the profile was not saved');
+        self::assertSame($jobs, CsvImporterJobQuery::create()->count(), 'no simulation was started');
+    }
+
+    public function testRulesThatCannotBeReadKeepTheMappingFromBeingSaved(): void
+    {
+        $this->loginAs($this->factory->admin());
+        $draft = $this->stage(self::HEADER."SCR-1;Mug;12,50;Cuisine SCR\n");
+        $this->withRules($draft, [['type' => 'multiply', 'column' => 'Prix HT']]);
+
+        $this->post('/admin/csv-importer/job/'.$draft->getId().'/prepare', $this->mappingWithTheTitleIgnored($draft) + ['mode' => 'create_or_update', 'intent' => 'simulate', '_token' => $this->token()]);
+
+        self::assertResponseRedirects('/admin/csv-importer/job/'.$draft->getId());
+        $this->client->followRedirect();
+        self::assertSelectorExists('[data-testid="bo-flash-error"]');
+        self::assertNotNull($this->profileOf($draft)->mapping->targetOf('Titre'), 'the profile was not saved');
     }
 
     public function testTheBackgroundRunRefusesAnImportWhoseMappingChangedAfterTheRequest(): void
@@ -684,6 +751,34 @@ final class ImportScreensTest extends WebIntegrationTestCase
     }
 
     /**
+     * @param list<array<string, mixed>> $rules
+     */
+    private function withRules(CsvImporterJob $draft, array $rules): void
+    {
+        $profile = $this->profileOf($draft);
+        (new ProfileRepository())->save(new ImportProfile($profile->id, $profile->name, $profile->delimiter, $profile->encoding, $profile->decimalSeparator, new ImportMapping($profile->mapping->targets, null, $rules)));
+    }
+
+    private function profileOf(CsvImporterJob $job): ImportProfile
+    {
+        $profile = (new ProfileRepository())->find((int) $job->getProfileId());
+        \assert(null !== $profile);
+
+        return $profile;
+    }
+
+    /**
+     * @return array{columns: array<int, array{field: string, name: string}>}
+     */
+    private function mappingWithTheTitleIgnored(CsvImporterJob $draft): array
+    {
+        $posted = $this->mappingOf($draft);
+        $posted['columns'][1]['field'] = '';
+
+        return $posted;
+    }
+
+    /**
      * @return array{columns: array<int, array{field: string, name: string}>}
      */
     private function mappingOf(CsvImporterJob $draft): array
@@ -725,7 +820,26 @@ final class ImportScreensTest extends WebIntegrationTestCase
 
     private function projectDirectory(): string
     {
-        return (string) static::getContainer()->getParameter('kernel.project_dir');
+        return $this->stagingDirectory;
+    }
+
+    /**
+     * The screens stage the files under the project directory: the test gives them a directory of its own, so
+     * that what other tests or processes left in the real one does not change what it counts.
+     */
+    private function removeStagingDirectory(): void
+    {
+        if (!is_dir($this->stagingDirectory)) {
+            return;
+        }
+
+        $entries = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($this->stagingDirectory, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST);
+
+        foreach ($entries as $entry) {
+            $entry->isDir() && !$entry->isLink() ? @rmdir($entry->getPathname()) : @unlink($entry->getPathname());
+        }
+
+        @rmdir($this->stagingDirectory);
     }
 
     private function runInTheBackground(CsvImporterJob $job): void
