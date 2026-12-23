@@ -49,8 +49,8 @@ final class XlsxFileReader implements TabularReader
     /** @var list<array{0: int, 1: int, 2: int, 3: int}>|null the merged ranges of the sheet, read from the file once */
     private ?array $ranges = null;
 
-    /** @var array<int, int> the width of the digits a zeros number format fixes, by cell position */
-    private readonly array $zeroPadded;
+    /** @var array<int, int>|null the width of the digits a zeros number format fixes, by cell position */
+    private ?array $zeroPadded = null;
 
     /**
      * @param string|null $decimalSeparator the one the import reads its numbers with: a number typed in a cell is written with it
@@ -112,8 +112,6 @@ final class XlsxFileReader implements TabularReader
 
         $this->columns = $columns;
         $this->width = max(array_map($this->widthOf(...), array_column($header, 1)));
-
-        $this->zeroPadded = (new XlsxFormulaScanner($this->path, $this->sheet))->inspect();
     }
 
     public function headers(): array
@@ -184,6 +182,8 @@ final class XlsxFileReader implements TabularReader
             $sheet = $this->find($reader);
             $this->ranges ??= $this->rangesOf($sheet);
             $merged = new MergedCells($this->ranges);
+            // before the first row is asked for: the library trusts what a row says of its size
+            $this->zeroPadded ??= (new XlsxFormulaScanner($this->path, $sheet->getIndex()))->inspect();
 
             foreach ($sheet->getRowIterator() as $line => $row) {
                 $cells = OpenSpoutCompatibility::cellsOf($row);
