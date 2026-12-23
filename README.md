@@ -51,6 +51,8 @@ Le type du fichier se reconnaît à son extension : `.xlsx` est lu comme un clas
 - Une colonne `C:<nom>` est une caractéristique. Une colonne `D:<nom>` est un attribut de déclinaison (voir « Déclinaisons »).
 - Une ligne fausse n'arrête pas l'import : elle est refusée avec son motif, les autres s'écrivent, chacune dans sa propre transaction.
 - Une cellule vide n'efface jamais le champ d'un produit existant.
+- Stock écrit « au moins » : `15+`, `15 +`, `+15`, `>15`, `> 15`, `>=15`, `>= 15` et `≥15` se lisent 15, et le rapport le signale (ligne « Information »). Pour le stock seulement : un prix, un prix promo ou un poids écrit ainsi garde sa lecture habituelle (`+15` est un nombre signé, les autres formes refusent la ligne). `15+3` et `<5` refusent la ligne : `<5` ne donne aucun minimum. `>0` et `0+` la refusent aussi : ils disent « disponible », pas « stock à zéro ». Une règle numérique du profil posée sur la colonne du stock (un coefficient, par exemple) s'applique avant cette lecture et refuse ces écritures.
+- EAN ou GTIN invalide : la ligne est importée sans lui, comme si la cellule était vide. Le code déjà enregistré reste, et le rapport porte un avertissement qui cite le code et la colonne, en simulation comme à l'import. L'EAN ne sert pas à retrouver un produit : seule la référence le fait.
 - Une référence répétée dans le fichier n'est traitée qu'une fois : la seconde ligne est écartée avec le numéro de la première. Le contrôle se fait après les règles du profil.
 - En-tête sur deux lignes : `Reader\ReaderFactory::open()` accepte un dernier argument `headerLines` (1 par défaut, ou 2). À 2, `Reader\HeaderNames` compose le nom de chaque colonne : le groupe de la première ligne (reporté à droite tant que sa cellule est vide, cellules fusionnées comprises), un espace, puis le titre de la seconde ligne. Une partie vide est omise. Les numéros de ligne des rapports restent ceux du fichier. Deux colonnes qui donnent le même nom après composition refusent le fichier. Avec 1, rien ne change.
 - Pendant un import réel, le module demande au cœur (3.4 et suivants) de signaler aux écouteurs de stock les changements déjà validés, toutes les 25 lignes puis en fin de fichier, au lieu de tout signaler à la fin de la commande. La mémoire de fin d'import ne grandit donc plus avec le nombre de lignes. Sur un cœur plus ancien, ou en simulation, rien ne change.
@@ -68,6 +70,7 @@ Le fichier est lu en flux, feuille par feuille ; le classeur n'est jamais charg�
 - Une cellule en erreur (`#N/A`, `#REF!`) refuse sa ligne, avec le nom de la colonne.
 - Plafonds : 50 Mo au dépôt par les écrans, 200 colonnes, 512 Mo une fois décompressé, 10 000 fichiers dans l'archive, rapport de compression de 200 au plus pour une partie de plus de 1 Mo, 1 Mo par cellule, 100 000 plages fusionnées. Un classeur qui déclare des entités XML est refusé.
 - Une ligne de la feuille lue dont l'attribut `spans` annonce plus de 16 384 colonnes, une valeur négative ou une plage à l'envers refuse le fichier, avant que la bibliothèque ne lise les lignes.
+- Un numéro de ligne (attribut `r`) au-delà de 1 048 576, négatif ou non numérique refuse aussi le fichier : openspout, 4 comme 5, produirait sinon une ligne vide pour chaque numéro sauté. Une ligne sans numéro reste lue à la suite de la précédente.
 
 ## PHP et openspout
 

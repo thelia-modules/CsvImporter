@@ -553,6 +553,54 @@ final class XlsxFileReaderTest extends TestCase
         self::fail('The entry is not in the zip');
     }
 
+    #[DataProvider('impossibleLineNumbers')]
+    public function testALineNumberNoSpreadsheetHoldsIsRefusedBeforeTheLibraryReadsIt(string $number): void
+    {
+        $path = $this->workbook(['Stock' => [['ref'], ['A1']]]);
+        $this->patch($path, 'xl/worksheets/sheet1.xml', static fn (string $xml): string => (string) preg_replace('#<row r="2"#', '<row r="'.$number.'"', $xml));
+
+        $this->expectException(UnreadableFileException::class);
+        $this->expectExceptionMessage('The workbook announces a line number that a spreadsheet cannot hold');
+
+        new XlsxFileReader($path);
+    }
+
+    public static function impossibleLineNumbers(): iterable
+    {
+        yield 'far too high' => ['2000000000'];
+        yield 'one too high' => ['1048577'];
+        yield 'written with an exponent' => ['1e9'];
+        yield 'negative' => ['-2'];
+        yield 'not a number' => ['two'];
+    }
+
+    public function testTheLastLineOfASpreadsheetIsRead(): void
+    {
+        $path = $this->workbook(['Stock' => [['ref'], ['A1']]]);
+        $this->patch($path, 'xl/worksheets/sheet1.xml', static fn (string $xml): string => str_replace(['<row r="2"', 'r="A2"'], ['<row r="1048576"', 'r="A1048576"'], $xml));
+
+        self::assertEquals([new SourceRow(1048576, ['ref' => 'A1'])], iterator_to_array((new XlsxFileReader($path))->rows(), false));
+    }
+
+    public function testAWorkbookWhoseLinesAndCellsGiveNoPositionIsRead(): void
+    {
+        $path = $this->workbook(['Stock' => [['ref', 'titre'], ['A1', 'Chaise'], ['A2', 'Table']]]);
+        $this->patch($path, 'xl/worksheets/sheet1.xml', static fn (string $xml): string => (string) preg_replace('#<(row|c) r="[A-Z]*\d+"#', '<$1', $xml));
+
+        self::assertEquals([
+            new SourceRow(2, ['ref' => 'A1', 'titre' => 'Chaise']),
+            new SourceRow(3, ['ref' => 'A2', 'titre' => 'Table']),
+        ], iterator_to_array((new XlsxFileReader($path))->rows(), false));
+    }
+
+    public function testAPaddedCellWhosePositionNamesAnImpossibleLineDoesNotCrashTheReader(): void
+    {
+        $path = $this->formattedWorkbook([['ref'], [[5, '00000000']]]);
+        $this->patch($path, 'xl/worksheets/sheet1.xml', static fn (string $xml): string => str_replace('r="A2"', 'r="A99999999999999999999"', $xml));
+
+        self::assertSame(['ref'], (new XlsxFileReader($path))->headers());
+    }
+
     private function declaredSize(string $path, string $entry): int
     {
         $zip = new \ZipArchive();

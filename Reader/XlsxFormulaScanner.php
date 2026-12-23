@@ -37,6 +37,9 @@ final readonly class XlsxFormulaScanner
     /** the cells of a line are told apart by their column index, which stays under this span */
     public const COLUMN_SPAN = 16384;
 
+    /** the lines of a spreadsheet */
+    public const MAX_LINES = 1048576;
+
     /**
      * @param string|int|null $sheet the name of the sheet or its position in the workbook, the first one when null
      */
@@ -97,6 +100,7 @@ final readonly class XlsxFormulaScanner
                 switch ($reader->localName) {
                     case 'row':
                         $number = $reader->getAttribute('r');
+                        $this->assertPlausibleNumber($number);
                         $line = null === $number ? $line + 1 : (int) $number;
                         $this->assertPlausibleSpans($reader->getAttribute('spans'), $line);
 
@@ -166,6 +170,18 @@ final readonly class XlsxFormulaScanner
     }
 
     /**
+     * openspout, 4 and 5 alike, hands over an empty line for each number skipped: one far enough keeps the process busy for hours.
+     *
+     * @throws UnreadableFileException
+     */
+    private function assertPlausibleNumber(?string $number): void
+    {
+        if (null !== $number && (!ctype_digit(trim($number)) || (int) trim($number) > self::MAX_LINES)) {
+            throw new UnreadableFileException('The workbook announces a line number that a spreadsheet cannot hold (%max at most): open it in a spreadsheet program and save it again as .xlsx', ['%max' => (string) self::MAX_LINES]);
+        }
+    }
+
+    /**
      * "first:last", or several of them; neither Excel nor LibreOffice writes anything else.
      *
      * @throws UnreadableFileException
@@ -220,7 +236,7 @@ final readonly class XlsxFormulaScanner
         --$column;
         $line = (int) $match[2];
 
-        return $column < self::COLUMN_SPAN && $line > 0 ? $line * self::COLUMN_SPAN + $column : null;
+        return $column < self::COLUMN_SPAN && $line > 0 && $line <= self::MAX_LINES ? $line * self::COLUMN_SPAN + $column : null;
     }
 
     /**
